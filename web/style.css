@@ -221,7 +221,7 @@ textarea:focus-visible {
 }
 .workspace-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 310px;
+  grid-template-columns: minmax(0, 1.35fr) minmax(320px, 1fr) 310px;
   align-items: start;
   gap: 12px;
 }
@@ -277,6 +277,16 @@ h2 {
 .advanced-toggle:hover {
   color: var(--fg);
   background: var(--pill);
+}
+.pick-confirm {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.5;
 }
 .filter-row {
   display: flex;
@@ -399,6 +409,13 @@ select {
   gap: 5px;
   font-size: 11.5px;
   color: var(--fg-2);
+}
+
+.accounts-panel .hint {
+  padding: 12px;
+}
+.accounts-panel .panel-title {
+  flex-wrap: wrap;
 }
 .config-panel label > input,
 .config-panel label > select,
@@ -1041,9 +1058,12 @@ a.about-url:hover {
     transform: rotate(360deg);
   }
 }
-@media (max-width: 800px) {
+@media (max-width: 1050px) {
   .workspace-grid {
-    grid-template-columns: minmax(0, 1fr) 280px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .config-panel {
+    grid-column: 1 / -1;
   }
   .model-endpoint {
     display: none;

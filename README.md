@@ -11,7 +11,8 @@ for investigation, not proof of model identity.
 ![Fingerprint workspace (explicit demo data)](docs/preview.png)
 
 - Select up to 24 models across providers, with the same three challenges per batch.
-- Reuse Magpie authentication and native endpoint metadata; optionally pin an account.
+- Select multiple accounts for one provider, up to 24 model/account pairs. Enter `provider/model` in search to try a manual ID through the gateway.
+- Local unkeyed gateways with the Magpie CLI can show cached `pickedFrom` models for providers with explicit picks. Confirm each batch to enable those models globally until completion or cancellation. Forced termination may leave picks enabled. Check the provider and remove only the extra picks. The latest pre-run backup is `providers.json.bak_fingerprint`.
 - Choose editable Codex CLI, Claude Code, OpenCode, Cline or Roo Code header presets,
   or enter per-batch headers in Advanced settings;
   other headers require the provider's `passHeaders` setting in Magpie.

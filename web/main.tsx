@@ -35,6 +35,7 @@ import { parseRequestHeaders } from '../src/request-headers';
 import { headerPresets, presetHeaderText } from '../src/header-presets';
 import { embedded, subscribeTheme } from './magpie';
 import { AppMenu } from './AppMenu';
+import { extraModel } from '../src/extra-model';
 import { localeFor, type Locale } from './locale';
 import './vendor/magpie-ui.css';
 import './style.css';
@@ -73,7 +74,6 @@ type Text = {
   noModels: string;
   provider: string;
   model: string;
-  account: string;
   protocol: string;
   effort: string;
   tier: string;
@@ -110,7 +110,6 @@ const zh: Text = {
   noModels: '暂无可用模型',
   provider: '提供商',
   model: '模型',
-  account: '账号',
   protocol: '协议',
   effort: '推理强度',
   tier: '服务等级',
@@ -147,7 +146,6 @@ const zhHant: Text = {
   noModels: '暫無可用模型',
   provider: '提供者',
   model: '模型',
-  account: '帳號',
   protocol: '協定',
   effort: '推理強度',
   tier: '服務等級',
@@ -184,7 +182,6 @@ const en: Text = {
   noModels: 'No models available',
   provider: 'Provider',
   model: 'Model',
-  account: 'Account',
   protocol: 'Protocol',
   effort: 'Reasoning effort',
   tier: 'Service tier',
@@ -263,7 +260,8 @@ function App() {
   const [query, setQuery] = useState('');
   const [provider, setProvider] = useState('all');
   const [selected, setSelected] = useState<string[]>([]);
-  const [account, setAccount] = useState('');
+  const [accountQuery, setAccountQuery] = useState('');
+  const [selectedAccounts, setSelectedAccounts] = useState<string[]>([]);
   const [headerText, setHeaderText] = useState('');
   const [headerPresetId, setHeaderPresetId] = useState('');
   const headerPreset = headerPresets.find((preset) => preset.id === headerPresetId);
@@ -434,7 +432,19 @@ function App() {
     void watch();
     return () => controller.abort();
   }, [job?.id]);
-  const models = boot?.models || [];
+  const [showAll, setShowAll] = useState(false);
+  const [manual, setManual] = useState<Model[]>([]);
+  const [approval, setApproval] = useState('');
+  const catalog = boot?.models || [];
+  const models = useMemo(
+    () => [
+      ...catalog.filter((m) => showAll || !m.temporary || selected.includes(m.id)),
+      ...manual.filter((m) => !catalog.some((x) => x.id === m.id)),
+    ],
+    [catalog, manual, showAll, selected],
+  );
+  const inputId = query.trim();
+  const candidate = catalog.find((m) => m.id === inputId) || extraModel(catalog, inputId);
   const providers = useMemo(
     () => ['all', ...Array.from(new Set(models.map((m) => m.provider)))],
     [models],
@@ -450,7 +460,23 @@ function App() {
       selectedModels.every((model) => model.efforts.includes(effort)),
     ) || [];
   const effort = effortChoices.includes(config.effort) ? config.effort : '';
-  const estimate = selected.length * 3;
+  const accountProvider =
+    selectedModels.length && selectedModels.every((m) => m.provider === selectedModels[0].provider)
+      ? selectedModels[0].provider
+      : '';
+  const accountOptions = (boot?.accounts || []).filter((a) => a.provider === accountProvider);
+  const visibleAccounts = accountOptions.filter((a) =>
+    `${a.name} ${a.id}`.toLowerCase().includes(accountQuery.trim().toLowerCase()),
+  );
+  const accountSet = accountOptions.filter((a) => selectedAccounts.includes(a.id)).map((a) => a.id);
+  useEffect(() => {
+    setSelectedAccounts([]);
+    setAccountQuery('');
+  }, [accountProvider]);
+  const estimate = selected.length * Math.max(1, accountSet.length) * 3;
+  const temporary = selectedModels.filter((m) => m.temporary).map((m) => m.id);
+  const batch = JSON.stringify([selected, accountSet, temporary]);
+  const needsApproval = temporary.length > 0 && approval !== batch;
   const toggle = (id: string) =>
     setSelected((s) =>
       s.includes(id) ? s.filter((x) => x !== id) : s.length < 24 ? [...s, id] : s,
@@ -458,21 +484,27 @@ function App() {
   const setField = (k: string, v: any) => setConfig((c: any) => ({ ...c, [k]: v }));
   const start = async () => {
     if (!selected.length || starting || headerConfig.error) return;
-    if (account && new Set(selectedModels.map((m) => m.provider)).size > 1) {
+    if (selected.length * Math.max(1, accountSet.length) > 24) {
       setError(
         localize(
           t,
-          '固定账号时请只选择同一提供商的模型。',
-          '固定帳號時請只選擇同一提供者的模型。',
-          'Select models from one provider when pinning an account.',
+          '模型 × 账号的组合不能超过 24 个，请减少选择。',
+          '模型 × 帳號的組合不能超過 24 個，請減少選擇。',
+          'The model × account combinations cannot exceed 24.',
         ),
       );
       return;
     }
+    if (needsApproval) return;
+    setApproval('');
     setStarting(true);
     setError('');
     const cfg: RunRequest = {
-      targets: selected.map((model) => ({ model, ...(account ? { account } : {}) })),
+      confirmedModels: temporary,
+      manualModels: manual.filter((m) => selected.includes(m.id)).map((m) => m.id),
+      targets: selected.flatMap((model) =>
+        accountSet.length ? accountSet.map((account) => ({ model, account })) : [{ model }],
+      ),
       api: config.api,
       effort,
       serviceTier: config.serviceTier,
@@ -791,11 +823,26 @@ function App() {
                     {t.clear}
                   </button>
                 </div>
+                {catalog.some((m) => m.temporary) && (
+                  <label className="filter-row">
+                    <input
+                      type="checkbox"
+                      checked={showAll}
+                      onChange={(e) => setShowAll(e.target.checked)}
+                    />
+                    {localize(
+                      t,
+                      '显示提供商全部模型',
+                      '顯示供應商全部模型',
+                      'Show provider models',
+                    )}
+                  </label>
+                )}
                 <div className="filter-row">
                   <div className="search">
                     <MagnifyingGlass size={17} />
                     <input
-                      placeholder={t.search}
+                      placeholder={`${t.search} · provider/model`}
                       aria-label={t.search}
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
@@ -811,6 +858,23 @@ function App() {
                     onChange={setProvider}
                   />
                 </div>
+                {candidate && !selected.includes(inputId) && (
+                  <div className="filter-row">
+                    <button
+                      className="text"
+                      disabled={selected.length >= 24}
+                      onClick={() => {
+                        if (!models.some((m) => m.id === inputId) && !candidate.temporary)
+                          setManual([...manual, candidate]);
+                        setProvider(candidate.provider);
+                        toggle(inputId);
+                        setQuery('');
+                      }}
+                    >
+                      {localize(t, '添加并选中', '新增並選取', 'Add and select')} {inputId}
+                    </button>
+                  </div>
+                )}
                 <div className="model-list">
                   {filtered.length ? (
                     filtered.map((m) => (
@@ -829,7 +893,11 @@ function App() {
                           <small className="sub">{m.id}</small>
                         </span>
                         <span className="model-endpoint">
-                          {m.nativeEndpoints?.[0]?.replace('/v1/', '') || 'chat'}
+                          {m.temporary
+                            ? localize(t, '未勾选', '未勾選', 'Unticked')
+                            : manual.includes(m)
+                              ? localize(t, '手动', '手動', 'Manual')
+                              : m.nativeEndpoints?.[0]?.replace('/v1/', '') || 'chat'}
                         </span>
                       </label>
                     ))
@@ -850,39 +918,87 @@ function App() {
                   )}
                 </div>
               </section>
-              <section className="list panel config-panel">
+              <section className="list panel accounts-panel">
                 <div className="panel-title">
-                  <div>
-                    <h2>{t.settings}</h2>
+                  <h2>
+                    {localize(t, '选择账号', '選擇帳號', 'Accounts')}{' '}
+                    <span className="section-count">{accountOptions.length}</span>
+                  </h2>
+                  <span className="selection-count">
+                    {accountSet.length} {t.selected}
+                  </span>
+                  <button
+                    className="text ghost-button"
+                    disabled={!visibleAccounts.length}
+                    onClick={() =>
+                      setSelectedAccounts([
+                        ...new Set([...accountSet, ...visibleAccounts.map((a) => a.id)]),
+                      ])
+                    }
+                  >
+                    {localize(t, '全选', '全選', 'All')}
+                  </button>
+                  <button
+                    className="text ghost-button"
+                    disabled={!accountSet.length}
+                    onClick={() => setSelectedAccounts([])}
+                  >
+                    {t.clear}
+                  </button>
+                </div>
+                <div className="filter-row">
+                  <div className="search">
+                    <MagnifyingGlass size={17} />
+                    <input
+                      value={accountQuery}
+                      onChange={(e) => setAccountQuery(e.target.value)}
+                      placeholder={localize(t, '搜索账号', '搜尋帳號', 'Search accounts')}
+                    />
                   </div>
                 </div>
-                <label>
-                  {t.account}
-                  <input
-                    value={account}
-                    list="account-options"
-                    onChange={(e) => setAccount(e.target.value)}
-                    placeholder={localize(
-                      t,
-                      '可选：账号 ID 或名称',
-                      '可選：帳號 ID 或名稱',
-                      'Optional account ID or name',
-                    )}
-                  />
-                  <datalist id="account-options">
-                    {(boot?.accounts || [])
-                      .filter(
-                        (a) =>
-                          !selectedModels.length ||
-                          selectedModels.some((m) => m.provider === a.provider),
-                      )
-                      .map((a) => (
-                        <option key={`${a.provider}/${a.id}`} value={a.id}>
-                          {a.name} · {a.provider}
-                        </option>
-                      ))}
-                  </datalist>
-                </label>
+                <div className="model-list">
+                  {visibleAccounts.map((a) => (
+                    <label
+                      key={a.id}
+                      className={`row model model-row ${accountSet.includes(a.id) ? 'selected' : ''}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={accountSet.includes(a.id)}
+                        onChange={() =>
+                          setSelectedAccounts((current) =>
+                            current.includes(a.id)
+                              ? current.filter((id) => id !== a.id)
+                              : [...current, a.id],
+                          )
+                        }
+                      />
+                      <span className="who model-name">
+                        <strong className="name" title={a.name || a.id}>
+                          {a.name || a.id}
+                        </strong>
+                        <small className="sub">{a.provider}</small>
+                      </span>
+                    </label>
+                  ))}
+                  {!visibleAccounts.length && (
+                    <p className="hint">
+                      {!accountProvider
+                        ? localize(
+                            t,
+                            '请先选择同一供应商的模型',
+                            '請先選擇同一供應商的模型',
+                            'Select models from one provider first',
+                          )
+                        : localize(t, '没有匹配的账号', '沒有符合的帳號', 'No matching accounts')}
+                    </p>
+                  )}
+                </div>
+              </section>
+              <section className="list panel config-panel">
+                <div className="panel-title">
+                  <h2>{t.settings}</h2>
+                </div>
                 <div className="two-col">
                   <label>
                     {t.protocol}
@@ -1108,6 +1224,25 @@ function App() {
                     )}
                   </div>
                 )}
+                {temporary.length > 0 && (
+                  <label className="pick-confirm">
+                    <input
+                      type="checkbox"
+                      checked={!needsApproval}
+                      onChange={(e) => setApproval(e.target.checked ? batch : '')}
+                    />
+                    <span>
+                      {localize(
+                        t,
+                        '本批临时全局启用，其他客户端也可调用。结束后撤销，强制退出可能残留。',
+                        '本批暫時全域啟用，其他用戶端也可呼叫。結束後撤銷，強制退出可能殘留。',
+                        'Enable globally for this batch. Other clients can use these models until cleanup. A forced exit can leave them enabled.',
+                      )}
+                      <br />
+                      {temporary.join(', ')}
+                    </span>
+                  </label>
+                )}
                 <div className="run-footer">
                   <div>
                     <span>{t.estimated}</span>
@@ -1118,6 +1253,7 @@ function App() {
                     className="text primary primary-button"
                     disabled={
                       !selected.length ||
+                      needsApproval ||
                       !configValid ||
                       !!headerConfig.error ||
                       starting ||
@@ -1349,9 +1485,9 @@ function ResultRow({
           )}
         </span>
         <span className="result-model">
-          <strong>{r.target.model}</strong>
+          <strong>{r.target.accountName || r.target.account || r.target.model}</strong>
           <small>
-            {r.target.account ? `${r.target.accountName || r.target.account} · ` : ''}
+            {r.target.account ? `${r.target.model} · ` : ''}
             {r.api} · {stateLabel(t, r.state)}
           </small>
         </span>

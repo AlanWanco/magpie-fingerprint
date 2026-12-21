@@ -10,6 +10,8 @@ import {
 import { options, type Options } from './config';
 import { Gateway, accountHeader, decodeHeaderValue } from './gateway';
 import { Store } from './store';
+import { expandCatalog, changePicks } from './picks';
+import { extraModel } from './extra-model';
 import { boundedText, BodyTooLargeError } from './http';
 import { normalizeChatStream } from './sse';
 import { requestHeaders } from './request-headers';
@@ -203,7 +205,7 @@ export async function startServer(input: Options = {}) {
     }
     try {
       const result = await gateway.catalog();
-      models = result.models;
+      models = result.models = await expandCatalog(result.models, opt.gateway, !!opt.apiKey);
       accounts = result.accounts;
       catalogError = '';
       return result;
@@ -401,7 +403,13 @@ export async function startServer(input: Options = {}) {
     },
   });
 
-  async function launch(job: Job, engine?: Detector, headers: Record<string, string> = {}) {
+  async function launch(
+    job: Job,
+    engine?: Detector,
+    headers: Record<string, string> = {},
+    temporary: string[] = [],
+  ) {
+    const attempted: string[] = [];
     const controller = new AbortController();
     active.set(job.id, controller);
     const timer = setTimeout(
@@ -409,6 +417,8 @@ export async function startServer(input: Options = {}) {
       job.config.deadlineSeconds * 1000,
     );
     try {
+      await changePicks(temporary, true, attempted);
+      controller.signal.throwIfAborted();
       if (opt.demo) {
         job.demo = true;
         job.state = 'running';
@@ -486,7 +496,7 @@ export async function startServer(input: Options = {}) {
             );
             if (entry?.used) await Promise.race([entry.done, Bun.sleep(3500)]);
           },
-          onUpdate: () => persist(job),
+          onUpdate: () => (attempted.length && isTerminal(job) ? undefined : persist(job)),
         });
       }
     } catch (e) {
@@ -495,6 +505,18 @@ export async function startServer(input: Options = {}) {
       job.finishedAt = new Date().toISOString();
     } finally {
       clearTimeout(timer);
+      try {
+        await changePicks(attempted, false);
+      } catch (e) {
+        job.state = 'failed';
+        job.error = [
+          job.error,
+          'Check temporary selections: ' + attempted.join(', '),
+          gateway.redact(e),
+        ]
+          .filter(Boolean)
+          .join(' · ');
+      }
       active.delete(job.id);
       if (controller.signal.aborted && !job.error)
         job.error = errorText(controller.signal.reason || 'Cancelled');
@@ -592,9 +614,26 @@ export async function startServer(input: Options = {}) {
                 const text = await boundedText(req, 16384);
                 const config = JSON.parse(text) as RunRequest;
                 const headers = requestHeaders(config.headers);
-                await catalog();
-                // Reject malformed targets before allowing any reference download.
-                const job = createJob(config, models, '', accounts);
+                const current = await catalog();
+                const available = [...current.models];
+                if (!opt.demo && Array.isArray(config.manualModels))
+                  for (const id of config.manualModels) {
+                    if (typeof id !== 'string' || available.some((m) => m.id === id)) continue;
+                    const extra = extraModel(current.models, id);
+                    if (extra) available.push(extra);
+                  }
+                const job = createJob(config, available, '', current.accounts);
+                const temporary = available
+                  .filter((m) => m.temporary && job.config.targets.some((t) => t.model === m.id))
+                  .map((m) => m.id);
+                if (
+                  temporary.some(
+                    (id) =>
+                      !Array.isArray(config.confirmedModels) ||
+                      !config.confirmedModels.includes(id),
+                  )
+                )
+                  throw new Error('Confirm temporary model selection: ' + temporary.join(', '));
                 if (Object.keys(headers).length) job.config.headerNames = Object.keys(headers);
                 let engine = await ensureDetector('cached');
                 if (!opt.demo && !engine) {
@@ -617,7 +656,7 @@ export async function startServer(input: Options = {}) {
                 if (opt.demo) job.demo = true;
                 store.jobs.set(job.id, job);
                 await store.save(job);
-                void launch(job, engine, headers).catch((e) => {
+                void launch(job, engine, headers, temporary).catch((e) => {
                   job.state = 'failed';
                   job.error = `Could not save task history: ${gateway.redact(e)}`;
                   emit(job);

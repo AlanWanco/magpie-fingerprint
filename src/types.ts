@@ -1,6 +1,7 @@
 import type { Analysis, Challenge, Sample, Api } from '../vendor/lmfpd-sdk/index.js';
 export type { Analysis, Challenge, Sample, Api };
 export interface Model {
+  temporary?: boolean;
   id: string;
   name: string;
   provider: string;
@@ -34,7 +35,11 @@ export interface RunConfig {
   /** History records names only; header values stay in the active run. */
   headerNames?: string[];
 }
-export type RunRequest = RunConfig & { headers?: Record<string, string> };
+export type RunRequest = RunConfig & {
+  headers?: Record<string, string>;
+  confirmedModels?: string[];
+  manualModels?: string[];
+};
 export interface Provenance {
   session: string;
   requestedModel: string;
