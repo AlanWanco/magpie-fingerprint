@@ -475,8 +475,17 @@ function App() {
   }, [accountProvider]);
   const estimate = selected.length * Math.max(1, accountSet.length) * 3;
   const temporary = selectedModels.filter((m) => m.temporary).map((m) => m.id);
-  const batch = JSON.stringify([selected, accountSet, temporary]);
-  const needsApproval = temporary.length > 0 && approval !== batch;
+  const temporaryAccounts = selected.flatMap((model) =>
+    accountOptions
+      .filter(
+        (a) =>
+          accountSet.includes(a.id) && a.allowedModels?.length && !a.allowedModels.includes(model),
+      )
+      .map((a) => ({ account: a.id, accountName: a.name || a.id, model })),
+  );
+  const batch = JSON.stringify([selected, accountSet, temporary, temporaryAccounts]);
+  const needsApproval =
+    (temporary.length > 0 || temporaryAccounts.length > 0) && approval !== batch;
   const toggle = (id: string) =>
     setSelected((s) =>
       s.includes(id) ? s.filter((x) => x !== id) : s.length < 24 ? [...s, id] : s,
@@ -501,6 +510,7 @@ function App() {
     setError('');
     const cfg: RunRequest = {
       confirmedModels: temporary,
+      confirmedAccountModels: temporaryAccounts.map(({ account, model }) => ({ account, model })),
       manualModels: manual.filter((m) => selected.includes(m.id)).map((m) => m.id),
       targets: selected.flatMap((model) =>
         accountSet.length ? accountSet.map((account) => ({ model, account })) : [{ model }],
@@ -979,6 +989,12 @@ function App() {
                         </strong>
                         <small className="sub">{a.provider}</small>
                       </span>
+                      {a.allowedModels?.length &&
+                        selected.some((id) => !a.allowedModels!.includes(id)) && (
+                          <span className="model-endpoint">
+                            {localize(t, '白名单受限', '白名單受限', 'Restricted')}
+                          </span>
+                        )}
                     </label>
                   ))}
                   {!visibleAccounts.length && (
@@ -1224,7 +1240,7 @@ function App() {
                     )}
                   </div>
                 )}
-                {temporary.length > 0 && (
+                {(temporary.length > 0 || temporaryAccounts.length > 0) && (
                   <label className="pick-confirm">
                     <input
                       type="checkbox"
@@ -1234,12 +1250,24 @@ function App() {
                     <span>
                       {localize(
                         t,
-                        '本批临时全局启用，其他客户端也可调用。结束后撤销，强制退出可能残留。',
-                        '本批暫時全域啟用，其他用戶端也可呼叫。結束後撤銷，強制退出可能殘留。',
-                        'Enable globally for this batch. Other clients can use these models until cleanup. A forced exit can leave them enabled.',
+                        '本批临时放行以下模型或账号白名单，其他客户端也可调用。结束后撤销，强制退出可能残留。',
+                        '本批暫時放行以下模型或帳號白名單，其他用戶端也可呼叫。結束後撤銷，強制退出可能殘留。',
+                        'Temporarily allow these models or account overrides for this batch. Other clients can use them until cleanup. A forced exit can leave them enabled.',
                       )}
-                      <br />
-                      {temporary.join(', ')}
+                      {temporary.length > 0 && (
+                        <>
+                          <br />
+                          {temporary.join(', ')}
+                        </>
+                      )}
+                      {temporaryAccounts.length > 0 && (
+                        <>
+                          <br />
+                          {temporaryAccounts
+                            .map((item) => `${item.accountName}: ${item.model}`)
+                            .join(', ')}
+                        </>
+                      )}
                     </span>
                   </label>
                 )}

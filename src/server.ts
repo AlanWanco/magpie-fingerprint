@@ -10,7 +10,7 @@ import {
 import { options, type Options } from './config';
 import { Gateway, accountHeader, decodeHeaderValue } from './gateway';
 import { Store } from './store';
-import { expandCatalog, changePicks } from './picks';
+import { expandCatalog, changePicks, type AttemptedPicks } from './picks';
 import { extraModel } from './extra-model';
 import { boundedText, BodyTooLargeError } from './http';
 import { normalizeChatStream } from './sse';
@@ -28,6 +28,7 @@ import { createJob, runJob } from './detector';
 import { demoModels, demoHistory, demoAnalysis } from './demo';
 import type {
   Account,
+  AccountPick,
   BankUpdate,
   Job,
   Model,
@@ -205,8 +206,14 @@ export async function startServer(input: Options = {}) {
     }
     try {
       const result = await gateway.catalog();
-      models = result.models = await expandCatalog(result.models, opt.gateway, !!opt.apiKey);
-      accounts = result.accounts;
+      const expanded = await expandCatalog(
+        result.models,
+        result.accounts,
+        opt.gateway,
+        !!opt.apiKey,
+      );
+      models = result.models = expanded.models;
+      accounts = result.accounts = expanded.accounts;
       catalogError = '';
       return result;
     } catch (e) {
@@ -408,8 +415,9 @@ export async function startServer(input: Options = {}) {
     engine?: Detector,
     headers: Record<string, string> = {},
     temporary: string[] = [],
+    temporaryAccounts: AccountPick[] = [],
   ) {
-    const attempted: string[] = [];
+    const attempted: AttemptedPicks = { models: [], accounts: [] };
     const controller = new AbortController();
     active.set(job.id, controller);
     const timer = setTimeout(
@@ -417,7 +425,7 @@ export async function startServer(input: Options = {}) {
       job.config.deadlineSeconds * 1000,
     );
     try {
-      await changePicks(temporary, true, attempted);
+      await changePicks(temporary, temporaryAccounts, true, attempted);
       controller.signal.throwIfAborted();
       if (opt.demo) {
         job.demo = true;
@@ -496,7 +504,10 @@ export async function startServer(input: Options = {}) {
             );
             if (entry?.used) await Promise.race([entry.done, Bun.sleep(3500)]);
           },
-          onUpdate: () => (attempted.length && isTerminal(job) ? undefined : persist(job)),
+          onUpdate: () =>
+            (attempted.models.length || attempted.accounts.length) && isTerminal(job)
+              ? undefined
+              : persist(job),
         });
       }
     } catch (e) {
@@ -506,12 +517,15 @@ export async function startServer(input: Options = {}) {
     } finally {
       clearTimeout(timer);
       try {
-        await changePicks(attempted, false);
+        await changePicks(attempted.models, attempted.accounts, false);
       } catch (e) {
         job.state = 'failed';
         job.error = [
           job.error,
-          'Check temporary selections: ' + attempted.join(', '),
+          'Check temporary selections: ' +
+            [...attempted.models, ...attempted.accounts.map((a) => `${a.account}:${a.model}`)].join(
+              ', ',
+            ),
           gateway.redact(e),
         ]
           .filter(Boolean)
@@ -626,6 +640,15 @@ export async function startServer(input: Options = {}) {
                 const temporary = available
                   .filter((m) => m.temporary && job.config.targets.some((t) => t.model === m.id))
                   .map((m) => m.id);
+                const temporaryAccounts: AccountPick[] = [];
+                for (const target of job.config.targets) {
+                  if (!target.account) continue;
+                  const acc = current.accounts.find(
+                    (a) => a.provider === target.model.split('/')[0] && a.id === target.account,
+                  );
+                  if (acc?.allowedModels?.length && !acc.allowedModels.includes(target.model))
+                    temporaryAccounts.push({ account: target.account, model: target.model });
+                }
                 if (
                   temporary.some(
                     (id) =>
@@ -634,6 +657,19 @@ export async function startServer(input: Options = {}) {
                   )
                 )
                   throw new Error('Confirm temporary model selection: ' + temporary.join(', '));
+                if (
+                  temporaryAccounts.some(
+                    (item) =>
+                      !Array.isArray(config.confirmedAccountModels) ||
+                      !config.confirmedAccountModels.some(
+                        (c) => c?.account === item.account && c?.model === item.model,
+                      ),
+                  )
+                )
+                  throw new Error(
+                    'Confirm temporary account model override: ' +
+                      temporaryAccounts.map((a) => `${a.account}:${a.model}`).join(', '),
+                  );
                 if (Object.keys(headers).length) job.config.headerNames = Object.keys(headers);
                 let engine = await ensureDetector('cached');
                 if (!opt.demo && !engine) {
@@ -656,7 +692,7 @@ export async function startServer(input: Options = {}) {
                 if (opt.demo) job.demo = true;
                 store.jobs.set(job.id, job);
                 await store.save(job);
-                void launch(job, engine, headers, temporary).catch((e) => {
+                void launch(job, engine, headers, temporary, temporaryAccounts).catch((e) => {
                   job.state = 'failed';
                   job.error = `Could not save task history: ${gateway.redact(e)}`;
                   emit(job);

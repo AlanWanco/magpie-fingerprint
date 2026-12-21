@@ -12,6 +12,11 @@ export interface Account {
   id: string;
   name: string;
   provider: string;
+  allowedModels?: string[];
+}
+export interface AccountPick {
+  account: string;
+  model: string;
 }
 export interface Target {
   model: string;
@@ -38,6 +43,7 @@ export interface RunConfig {
 export type RunRequest = RunConfig & {
   headers?: Record<string, string>;
   confirmedModels?: string[];
+  confirmedAccountModels?: AccountPick[];
   manualModels?: string[];
 };
 export interface Provenance {
